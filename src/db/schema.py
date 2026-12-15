@@ -219,6 +219,18 @@ def create_schema(conn: sqlite3.Connection) -> None:
             updated_at   TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS draft_advisor_cache (
+            key          TEXT PRIMARY KEY,
+            value        JSON,
+            updated_at   TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS draft_deck_cache (
+            key          TEXT PRIMARY KEY,
+            value        JSON,
+            updated_at   TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+
     """)
 
 

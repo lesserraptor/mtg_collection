@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from src.draft.seventeen_lands import get_ratings
-from src.draft.log_scanner import render_pack_html, start_draft_scanner, METRICS
+from src.draft.log_scanner import render_pack_html, start_draft_scanner, METRICS, compute_advisor_recs
 from src.config import DATA_DIR
 
 logger = logging.getLogger(__name__)
@@ -24,6 +24,8 @@ router = APIRouter()
 MOCK_LOG_PATH = DATA_DIR / "Player.log"
 
 ALLOWED_USER_GROUPS = ("all", "top")
+
+_ADVISOR_MODES = {"simple": "simple", "advisor": "mtg_draft", "mtg_draft": "mtg_draft"}
 
 
 def _selected_log_path(app) -> Path | None:
@@ -105,6 +107,7 @@ async def draft_page(request: Request):
         "detected_set": draft_state.set_code if draft_state else "",
         "set_override": set_override or "",
         "draft_user_group": getattr(request.app.state, 'draft_user_group', 'all'),
+        "advisor_mode": getattr(request.app.state, "draft_advisor_mode", "simple"),
         "draft_sets": _get_draft_sets(request.app.state.db),
     }
     return templates.TemplateResponse(request, "draft.html", context)
@@ -202,7 +205,11 @@ async def scan_start(request: Request):
         )
     from src.draft.state import DraftState
     state = DraftState()
+    state.file_offset = 0
     request.app.state.draft_state = state
+    if getattr(request.app.state, "mock_draft_enabled", False):
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("")
     await start_draft_scanner(request.app, log_path, request.app.state.draft_state)
     request.app.state.draft_scanning = True
     request.app.state.draft_format_override = None
@@ -213,7 +220,11 @@ async def scan_start(request: Request):
 
 @router.post("/draft/scan/stop")
 async def scan_stop(request: Request):
-    """Stop the log file watcher and reset draft state."""
+    """Stop the log file watcher and reset draft state.
+
+    The deck-builder session is deliberately left intact so a drafted deck
+    stays reachable after listening stops.
+    """
     import asyncio
     from src.draft.state import DraftState
     observer = getattr(request.app.state, "draft_observer", None)
@@ -296,6 +307,7 @@ def _sidebar_context(request: Request) -> dict:
         "detected_set": draft_state.set_code if draft_state else "",
         "set_override": set_override or "",
         "draft_user_group": getattr(request.app.state, 'draft_user_group', 'all'),
+        "advisor_mode": getattr(request.app.state, "draft_advisor_mode", "simple"),
         "draft_sets": _get_draft_sets(request.app.state.db),
     }
 
@@ -322,7 +334,15 @@ async def _rerender_pack(request: Request):
             else:
                 active_ratings = state.ratings
                 active_ratings_top = state.ratings_top
-            queue.put_nowait(render_pack_html(request.app, state, active_fmt, state.ratings, active_ratings_top, active_set))
+            advisor_recs = compute_advisor_recs(
+                request.app, state, state.pack_cards, state.pick_num, state.pack_num,
+                state.set_code, state.format,
+            )
+            queue.put_nowait(render_pack_html(
+                request.app, state, active_fmt, state.ratings, active_ratings_top, active_set,
+                advisor_recs=advisor_recs,
+                advisor_mode=getattr(request.app.state, "draft_advisor_mode", "simple") == "mtg_draft",
+            ))
 
 
 @router.post("/draft/metric/set")
@@ -421,3 +441,25 @@ async def set_draft_set_override(request: Request, set_code: str = Form("")):
     return templates.TemplateResponse(
         request, "partials/draft_sidebar.html", _sidebar_context(request)
     )
+
+
+@router.get("/draft/advisor/mode")
+def get_advisor_mode(request: Request):
+    return {"mode": getattr(request.app.state, "draft_advisor_mode", "simple")}
+
+
+@router.post("/draft/advisor/mode")
+async def post_advisor_mode(request: Request, mode: str = Form(...)):
+    canonical = _ADVISOR_MODES.get(mode, "simple")
+    request.app.state.db.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", ("draft_advisor_mode", canonical)
+    )
+    request.app.state.db.commit()
+    request.app.state.draft_advisor_mode = canonical
+    await _rerender_pack(request)
+    if request.headers.get("hx-request"):
+        templates = request.app.state.templates
+        return templates.TemplateResponse(
+            request, "partials/draft_sidebar.html", _sidebar_context(request)
+        )
+    return {"mode": canonical}

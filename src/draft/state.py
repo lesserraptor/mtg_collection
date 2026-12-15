@@ -19,6 +19,9 @@ class DraftState:
     pick_num: int = 0
     pack_cards: list[int] = field(default_factory=list)   # arena_ids in current pack
     taken_cards: list[int] = field(default_factory=list)  # arena_ids picked so far
+    advisor_mode: str = "simple"  # "simple" or "mtg_draft" — active advisor per draft session
+    taken_pool: list[dict] = field(default_factory=list)  # drafted card dicts for deck building
+    picks_recorded: int = 0  # how many taken_cards entries are already in taken_pool
     ratings: dict[int, dict[str, float | None]] = field(default_factory=dict)  # {arena_id: {field: value}} — user's selected group
     ratings_all: dict[int, dict[str, float | None]] = field(default_factory=dict)  # all-player ratings
     ratings_top: dict[int, dict[str, float | None]] = field(default_factory=dict)  # top-player ratings

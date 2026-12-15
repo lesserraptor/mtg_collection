@@ -61,7 +61,7 @@
   {% endif %}
 </div>
 {% endif %}
-<div id="deck-container" style="display:flex; flex-direction:column; height:100%; overflow:hidden">
+<div id="deck-container" class="deck-detail" style="display:flex; flex-direction:column; height:100%; overflow:hidden">
 
   <!-- Deck name header -->
   <div style="padding:12px 20px 8px; border-bottom:1px solid #dee2e6; flex-shrink:0">
@@ -244,47 +244,6 @@
   .deck-name-inp:hover { border-bottom-color: rgba(115,31,161,0.4); }
   .deck-name-inp:focus { border-bottom-color: #731fa1; border-bottom-style: solid; }
 
-  .deck-type-grid {
-    columns: 2;
-    column-gap: 24px;
-  }
-  .deck-type-group {
-    break-inside: avoid;
-    margin-bottom: 20px;
-  }
-  .deck-type-header {
-    font-size: 12px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: rgba(51,51,51,0.6);
-    border-bottom: 1px solid #dee2e6;
-    padding-bottom: 4px;
-    margin-bottom: 6px;
-  }
-  .deck-line {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3px 4px;
-    border-radius: 3px;
-    font-size: 13px;
-    cursor: default;
-  }
-  .deck-line:hover { background: #f0e8f7; }
-  .deck-line-qty {
-    color: rgba(51,51,51,0.5);
-    min-width: 14px;
-    text-align: right;
-    flex-shrink: 0;
-  }
-  .deck-line-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .deck-line-mana { display: flex; gap: 1px; flex-shrink: 0; }
-  .deck-line-owned { font-size: 11px; font-weight: 600; flex-shrink: 0; min-width: 32px; text-align: right; }
-  .card-missing .deck-line-name { color: rgba(51,51,51,0.4); }
-  .card-missing { background: #f5f5f5; }
-  .owned-ok { color: #198754; }
-  .owned-low { color: #dc3545; }
   .deck-line-edit-controls {
     display: none;
     align-items: center;
@@ -292,23 +251,6 @@
     flex-shrink: 0;
   }
   .deck-editing .deck-line-edit-controls { display: inline-flex; }
-  .qty-btn {
-    width: 18px;
-    height: 18px;
-    padding: 0;
-    font-size: 13px;
-    line-height: 1;
-    border: 1px solid #dee2e6;
-    border-radius: 3px;
-    background: transparent;
-    color: #731fa1;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-  .qty-btn:hover { background: #f3e8fa; border-color: #731fa1; }
   .delete-line-btn {
     margin-left: auto;
     width: 18px;

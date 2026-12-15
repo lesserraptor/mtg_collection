@@ -134,6 +134,57 @@ def import_deck(db, text: str, is_potential: bool = False, is_saved: bool = Fals
     return deck_id
 
 
+def create_deck_from_cards(
+    db,
+    cards: dict,
+    name: str,
+    *,
+    is_saved: int = 1,
+    is_potential: int = 0,
+    side: dict[str, int] | None = None,
+) -> int:
+    """Write a `name -> quantity` mainboard plus an optional sideboard section.
+
+    Both sections are written in one transaction with the given `is_saved` /
+    `is_potential` flags. A name the cards table cannot resolve keeps its line
+    with `arena_id` NULL, matching `import_deck`: dropping it would silently
+    shrink a 40-card deck.
+    """
+    cursor = db.execute(
+        "INSERT INTO decks (name, format, imported_at, source, is_potential, is_saved) VALUES (?, ?, ?, ?, ?, ?)",
+        [name or "Untitled", None, datetime.utcnow().isoformat(), 'arena',
+         1 if is_potential else 0, 1 if is_saved else 0]
+    )
+    deck_id = cursor.lastrowid
+
+    try:
+        for card_name, quantity in cards.items():
+            quantity = int(quantity or 0)
+            if quantity <= 0:
+                continue
+            arena_id = resolve_card_name(db, card_name)
+            db.execute(
+                "INSERT INTO deck_lines (deck_id, arena_id, card_name, quantity, section) VALUES (?, ?, ?, ?, ?)",
+                [deck_id, arena_id, card_name, quantity, 'mainboard']
+            )
+
+        for card_name, quantity in (side or {}).items():
+            quantity = int(quantity or 0)
+            if quantity <= 0:
+                continue
+            arena_id = resolve_card_name(db, card_name)
+            db.execute(
+                "INSERT INTO deck_lines (deck_id, arena_id, card_name, quantity, section) VALUES (?, ?, ?, ?, ?)",
+                [deck_id, arena_id, card_name, quantity, 'sideboard']
+            )
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return deck_id
+
+
 _ORDER_BY = {
     "name":         "d.name COLLATE NOCASE ASC",
     "name_desc":    "d.name COLLATE NOCASE DESC",

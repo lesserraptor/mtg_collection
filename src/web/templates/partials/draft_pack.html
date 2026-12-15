@@ -1,10 +1,11 @@
+{% set advisor_on = advisor_mode is defined and advisor_mode and advisor_mode != 'simple' %}
 {% if phase == "IDLE" or phase == "DRAFT_COMPLETE" %}
 <p class="draft-idle">Waiting for draft to start...<br><small style="font-size:0.85em;color:#777;">Open MTGA and start a Premier, Traditional, or Quick Draft.</small></p>
 {% elif phase == "DRAFT_STARTED" %}
 <p class="draft-idle">Draft started: {{ set_code }} &mdash; loading ratings...</p>
 {% else %}
 <div class="draft-pack-header" style="grid-column:1/-1">
-  Pack {{ pack_num }} &middot; Pick {{ pick_num }} &middot; {{ set_code }} {{ format }} &middot; {{ metric_label }}
+  Pack {{ pack_num + 1 }} &middot; Pick {{ pick_num + 1 }} &middot; {{ set_code }} {{ format }} &middot; {% if advisor_lane and advisor_lane != "All Decks" %}<span class="draft-lane">Lane {{ advisor_lane }}</span> &middot; {% endif %}{% if advisor_on %}Advisor score{% else %}{{ metric_label }}{% endif %}
 </div>
 {% if not ratings_available %}
 <div style="grid-column:1/-1; color:#888; text-align:center; padding:0.75rem 1rem; font-size:0.85rem; border:1px solid #333; border-radius:4px; margin-bottom:0.5rem;">
@@ -70,6 +71,15 @@
         <span class="draft-badge" title="Top players: +{{ '%.1f'|format(top_deltas[card.arena_id]) }}pp GIHWR vs all players (local 17Lands data)" style="margin-left:2px; font-size:0.58rem; font-weight:600; padding:0 2px; border-radius:3px; background:#3a1f6e; color:#c4b5fd;">TOP+</span>
         {% endif %}
       </div>
+      {% if advisor_recs and card.arena_id in advisor_recs %}
+        {% set rec = advisor_recs[card.arena_id] %}
+        <div class="advisor-chip{% if rec.is_elite %} elite{% endif %}">
+          <span class="advisor-score">{{ rec.score }}</span>
+          {% if rec.wheel_chance and (rec.wheel_chance | round | int) > 0 %}<span class="advisor-wheel" title="Wheel chance: {{ "%.0f"|format(rec.wheel_chance) }}% &mdash; chance this card is still in the pack when it comes back at pick 9+">&#x21BB; {{ "%.0f"|format(rec.wheel_chance) }}%</span>{% endif %}
+          {% if rec.is_elite %}<span class="advisor-badge">ELITE</span>{% endif %}
+          <span class="advisor-reason">{{ rec.reasoning | join(' · ') }}</span>
+        </div>
+      {% endif %}
     </div>
     <div class="rarity-stripe rarity-{{ card.rarity[0]|upper if card.rarity else 'C' }}"></div>
     <div class="card-meta">
@@ -88,4 +98,34 @@
     </div>
   </div>
 {% endfor %}
+{% if pool_rows %}
+<section class="draft-pool">
+  <h3 class="draft-pool-title">Cards taken <span class="draft-pool-count">{{ pool_rows | length }}</span></h3>
+  <ul class="draft-pool-list">
+    {% for row in pool_rows %}
+    <li class="draft-pool-row">
+      <span class="pool-name">{{ row.name }}{% if row.count > 1 %} &times;{{ row.count }}{% endif %}</span>
+      <span class="pool-mv">{{ row.cmc }}</span>
+      <span class="pool-colors">{% for c in row.colors %}<span class="pool-{{ c }}">{{ c }}</span>{% endfor %}</span>
+      <span class="pool-rarity pool-rarity-{{ row.rarity | lower }}">{{ row.rarity }}</span>
+      {% if not advisor_on and row.wr is not none %}<span class="pool-wr">{{ "%.1f"|format(row.wr) }}%</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  <div class="draft-pool-otags">
+    <h4 class="draft-pool-otags-title">Tags taken</h4>
+    {% if otag_available %}
+      {% if otag_counts %}
+      {% for tag, count in otag_counts %}
+      <span class="draft-otag">{{ tag }} <span class="draft-otag-count">{{ count }}</span></span>
+      {% endfor %}
+      {% elif not otag_counts %}
+      <span class="draft-otag-empty">no tagged cards yet</span>
+      {% endif %}
+    {% else %}
+      <span class="draft-otag-empty">no tag data for {{ set_code }}</span>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
 {% endif %}

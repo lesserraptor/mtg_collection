@@ -1,0 +1,76 @@
+<section id="deck-panel" class="deck-panel">
+{% if edits_discarded %}
+<p class="deck-size-hint" role="status">Pool changed — suggestions rebuilt; your edits were reset.</p>
+{% endif %}
+{% if active %}
+  {% if engine_failed %}
+  <p class="deck-size-hint" role="status">Suggestion engine failed — showing the fallback deck.</p>
+  {% endif %}
+  {% set total = stats.total if stats else 0 %}
+  <header class="deck-panel-header">
+    <div class="deck-panel-title">
+      <span class="deck-panel-label">{{ active.label }}</span>
+      {% if active.colors %}<span class="deck-panel-colors">{{ active.colors|join('') }}</span>{% endif %}
+    </div>
+    <div class="deck-panel-meta">
+      <span class="deck-score">Score {{ '%.2f'|format(active.score) if active.score is not none else '–' }}</span>
+      {% include "partials/deck_record.html" %}
+      <span class="deck-size-badge {% if total < 40 %}deck-size-under{% else %}deck-size-ok{% endif %}">{{ total }} / 40</span>
+      <form class="deck-save-form" method="post" action="/deck-builder/save">
+        <input type="hidden" name="variant" value="{{ active.id }}">
+        <input type="hidden" name="event_type" value="{{ event_type }}">
+        <button type="submit" id="deck-save" class="deck-save"{% if total < 40 %} disabled{% endif %}>Save deck</button>
+      </form>
+      <form class="deck-clear-form"
+            hx-post="/deck-builder/clear"
+            hx-target="#deck-panel"
+            hx-swap="outerHTML"
+            hx-confirm="Clear the deck? The drafted pool stays — you can suggest decks again.">
+        <input type="hidden" name="event_type" value="{{ event_type }}">
+        <button type="submit" id="deck-clear" class="deck-clear">Clear deck</button>
+      </form>
+    </div>
+  </header>
+  {% if total < 40 %}
+  <p class="deck-size-hint">add {{ 40 - total }} cards</p>
+  {% elif total > 40 %}
+  <p class="deck-size-hint">{{ total - 40 }} over the 40 minimum</p>
+  {% endif %}
+
+  <nav class="variant-tabs" aria-label="Deck variants">
+    {% for variant in variants %}
+    <button type="button"
+            class="variant-card {% if variant.id == active.id %}active{% endif %}"
+            hx-post="/deck-builder/view"
+            hx-target="#deck-panel"
+            hx-swap="outerHTML"
+            hx-disabled-elt="this"
+            hx-vals='{{ {"variant": variant.id, "event_type": event_type} | tojson }}'>{{ variant.label }}</button>
+    {% endfor %}
+  </nav>
+
+  <div class="deck-builder-body">
+    <aside class="deck-preview-pane">
+      <img id="deck-preview-img"{% if preview_arena_id %} src="/images/{{ preview_arena_id }}"{% endif %} alt="Card preview">
+    </aside>
+    <div class="deck-builder-main">
+      {% include "partials/deck_rows.html" %}
+      {% include "partials/lands_editor.html" %}
+      {% include "partials/deck_stats.html" %}
+    </div>
+  </div>
+{% else %}
+  {% if cleared %}
+  <p class="deck-panel-empty">Deck cleared.</p>
+  {% if pool_has_cards %}
+  <button type="button" class="deck-resuggest"
+          hx-post="/deck-builder/suggest"
+          hx-target="#deck-panel"
+          hx-swap="outerHTML"
+          hx-vals='{{ {"event_type": event_type} | tojson }}'>Suggest decks</button>
+  {% endif %}
+  {% else %}
+  <p class="deck-panel-empty">No deck suggestions — pool is empty.</p>
+  {% endif %}
+{% endif %}
+</section>

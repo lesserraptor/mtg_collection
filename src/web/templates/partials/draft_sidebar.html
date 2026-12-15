@@ -119,4 +119,32 @@
       {% endfor %}
     </div>
   </div>
+
+  <div class="sidebar-section" style="margin-top:1rem;">
+    <div class="sidebar-label">Advisor mode</div>
+    {% set advisor_active = advisor_mode is defined and advisor_mode and advisor_mode != 'simple' %}
+    <div role="group" aria-label="Advisor mode" style="display:flex; gap:0.3rem;">
+      <button type="button"
+        class="advisor-mode-btn{% if not advisor_active %} active{% endif %}"
+        aria-pressed="{{ 'false' if advisor_active else 'true' }}"
+        hx-post="/draft/advisor/mode"
+        hx-vals='{"mode": "simple"}'
+        hx-target="#draft-sidebar"
+        hx-swap="outerHTML"
+        style="flex:1; padding:0.3rem 0.6rem; border-radius:4px; border:1px solid {% if not advisor_active %}#7c3aed{% else %}#333{% endif %}; background:{% if not advisor_active %}#3b1f6e{% else %}transparent{% endif %}; color:{% if not advisor_active %}#e2e8f0{% else %}#888{% endif %}; cursor:pointer; font-size:0.8rem;">
+        Simple
+      </button>
+      <button type="button"
+        class="advisor-mode-btn{% if advisor_active %} active{% endif %}"
+        aria-pressed="{{ 'true' if advisor_active else 'false' }}"
+        hx-post="/draft/advisor/mode"
+        hx-vals='{"mode": "advisor"}'
+        hx-target="#draft-sidebar"
+        hx-swap="outerHTML"
+        style="flex:1; padding:0.3rem 0.6rem; border-radius:4px; border:1px solid {% if advisor_active %}#7c3aed{% else %}#333{% endif %}; background:{% if advisor_active %}#3b1f6e{% else %}transparent{% endif %}; color:{% if advisor_active %}#e2e8f0{% else %}#888{% endif %}; cursor:pointer; font-size:0.8rem;">
+        Advisor
+      </button>
+    </div>
+    <div style="font-size:0.75rem; color:#666; margin-top:0.3rem;" aria-live="polite">Advisor: {{ 'advisor' if advisor_active else 'simple' }}</div>
+  </div>
 </div>

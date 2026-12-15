@@ -13,6 +13,7 @@ from fastapi.templating import Jinja2Templates
 from fastapi.responses import RedirectResponse
 from markupsafe import Markup
 
+from src.config import PROJECT_ROOT
 from src.db.schema import init_db
 from src.web.routes import images as images_router
 from src.web.routes import cards as cards_router
@@ -21,7 +22,9 @@ from src.web.routes import analysis as analysis_router
 from src.web.routes import settings as settings_router
 from src.web.routes import changes as changes_router
 from src.web.routes import sets as sets_router
+from src.watcher import start_watcher, start_wallet_watcher
 from src.web.routes import draft as draft_router
+from src.web.routes import deck_builder as deck_builder_router
 from src.web.routes import metrics as metrics_router
 
 app = FastAPI(title="MTGA Collection Browser")
@@ -31,6 +34,17 @@ app.mount("/static", StaticFiles(directory="src/web/static"), name="static")
 
 # Templates — shared across routers via app.state
 templates = Jinja2Templates(directory="src/web/templates")
+
+_STATIC_DIR = PROJECT_ROOT / "src" / "web" / "static"
+
+
+def _compute_asset_version() -> str:
+    """Newest static-file mtime, so a long-lived page refetches changed CSS."""
+    mtimes = [path.stat().st_mtime for path in _STATIC_DIR.rglob("*") if path.is_file()]
+    return str(int(max(mtimes))) if mtimes else "0"
+
+
+templates.env.globals["asset_version"] = _compute_asset_version()
 
 
 def _filter_query_string(request, exclude_keys=None):
@@ -165,10 +179,12 @@ async def startup():
     logging.getLogger("httpx").setLevel(logging.WARNING)
     from pathlib import Path
 
-    app.state.db = init_db()
+    from src.config import DATA_DIR
+    db_path = DATA_DIR / "mtga_collection.db"
+    app.state.db = init_db(db_path)
+    app.state.db_path = str(db_path)
     app.state.templates = templates
     from src.collection import find_collection_file
-    from src.watcher import start_watcher, start_wallet_watcher
     collection_path = find_collection_file()
     if collection_path:
         await start_watcher(app, collection_path)
@@ -203,6 +219,11 @@ async def startup():
     _group = app.state.db.execute("SELECT value FROM meta WHERE key='draft_user_group'").fetchone()
     app.state.draft_user_group = _group[0] if _group and _group[0] in ('all', 'top') else 'all'
     logger.info("draft: user_group=%s", app.state.draft_user_group)
+
+    _advisor_mode = app.state.db.execute(
+        "SELECT value FROM meta WHERE key='draft_advisor_mode'"
+    ).fetchone()
+    app.state.draft_advisor_mode = _advisor_mode[0] if _advisor_mode else "simple"
 
     # Initial scan for completed draft results from Player.log
     try:
@@ -252,4 +273,5 @@ app.include_router(settings_router.router)
 app.include_router(changes_router.router)
 app.include_router(sets_router.router)
 app.include_router(draft_router.router)
+app.include_router(deck_builder_router.router)
 app.include_router(metrics_router.router)

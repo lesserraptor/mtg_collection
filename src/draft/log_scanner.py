@@ -12,13 +12,19 @@ Architecture mirrors src/watcher.py exactly:
 import asyncio
 import json
 import logging
+import threading
 from pathlib import Path
 
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers.polling import PollingObserver as Observer
 
+from src.db.schema import DB_PATH
 from src.draft.seventeen_lands import get_ratings
 from src.draft.state import DraftPhase, DraftState
+
+from src.draft.seventeenlands_cache import SeventeenLandsCache, MtgDraftMetrics, normalize_colors
+from src.draft.advisor_adapter import DraftAdvisorAdapter
+from src.draft import scryfall_tags
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +40,18 @@ METRICS = {
     'alsa':  {'field': 'avg_seen',                   'label': 'ALSA',  'pct': False, 'higher_better': False},
 }
 DEFAULT_METRIC_ORDER = ['gihwr', 'ohwr', 'iwd', 'gwr', 'ata', 'alsa']
+
+# ---------------------------------------------------------------------------
+# MTG Draft advisor singletons (lazily initialized by compute_advisor_recs)
+# ---------------------------------------------------------------------------
+_advisor_cache = None
+_advisor_adapter = None
+_advisor_key = None
+
+_CARD_SELECT = (
+    "SELECT arena_id, name, colors, type_line, mana_cost, cmc, oracle_text, "
+    "set_code, rarity, image_uri_front FROM cards WHERE arena_id=?"
+)
 
 # ---------------------------------------------------------------------------
 # Draft start event prefixes
@@ -188,11 +206,18 @@ def _process_line(line: str, state: DraftState, app=None) -> bool:
                 state.phase = DraftPhase.DRAFT_STARTED
                 state.pack_cards = []
                 state.taken_cards = []
+                state.taken_pool = []
+                state.picks_recorded = 0
                 state.ratings = {}
                 state.pack_num = 0
                 state.pick_num = 0
                 state.entry_cost_gold = 0
                 state.wins = 0
+                # Reset advisor cache/adapter so a fresh one is created for the new draft
+                global _advisor_cache, _advisor_adapter, _advisor_key
+                _advisor_cache = None
+                _advisor_adapter = None
+                _advisor_key = None
                 entry_currency = payload_obj.get("EntryCurrencyPaid") or payload_obj.get("EntryCurrency")
                 if entry_currency:
                     for curr in entry_currency if isinstance(entry_currency, list) else [entry_currency]:
@@ -234,15 +259,17 @@ def _process_line(line: str, state: DraftState, app=None) -> bool:
             data = json.loads(line[idx + len(PACK_NOTIFY_PREFIX):])
             card_ids = [int(x) for x in data["PackCards"].split(",") if x.strip()]
             state.pack_cards = card_ids
-            state.pack_num = data.get("SelfPack", state.pack_num)
-            state.pick_num = data.get("SelfPick", state.pick_num)
+            if "SelfPack" in data:
+                state.pack_num = max(int(data["SelfPack"]) - 1, 0)
+            if "SelfPick" in data:
+                state.pick_num = max(int(data["SelfPick"]) - 1, 0)
             state.phase = DraftPhase.PACK_OFFERED
             changed = True
             logger.debug(
                 "log_scanner: pack offered (Draft.Notify) — %d cards, P%dP%d",
                 len(card_ids),
-                state.pack_num,
-                state.pick_num,
+                state.pack_num + 1,
+                state.pick_num + 1,
             )
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             logger.debug("log_scanner: failed to parse Draft.Notify line", exc_info=False)
@@ -340,6 +367,7 @@ def _process_line(line: str, state: DraftState, app=None) -> bool:
                 arena_ids = [int(x) for x in arena_ids]
             for arena_id in arena_ids:
                 state.taken_cards.append(arena_id)
+            state.pack_cards = [cid for cid in state.pack_cards if cid not in arena_ids]
             state.phase = DraftPhase.PICK_MADE
             changed = True
             logger.debug("log_scanner: pick made (V1) — arena_ids=%s", arena_ids)
@@ -367,6 +395,7 @@ def _process_line(line: str, state: DraftState, app=None) -> bool:
                 arena_ids = [int(x) for x in arena_ids]
             for arena_id in arena_ids:
                 state.taken_cards.append(arena_id)
+            state.pack_cards = [cid for cid in state.pack_cards if cid not in arena_ids]
             state.phase = DraftPhase.PICK_MADE
             changed = True
             logger.debug("log_scanner: pick made (V1B) — arena_ids=%s", arena_ids)
@@ -383,6 +412,7 @@ def _process_line(line: str, state: DraftState, app=None) -> bool:
             data = json.loads(line[idx + len(PICK_PREFIX_V2):])
             arena_id = int(data["cardId"])
             state.taken_cards.append(arena_id)
+            state.pack_cards = [cid for cid in state.pack_cards if cid != arena_id]
             state.phase = DraftPhase.PICK_MADE
             changed = True
             logger.debug("log_scanner: pick made (V2) — arena_id=%d", arena_id)
@@ -414,6 +444,7 @@ def _process_line(line: str, state: DraftState, app=None) -> bool:
             arena_ids = [int(x) for x in card_ids]
             if arena_ids:
                 state.taken_cards.extend(arena_ids)
+                state.pack_cards = [cid for cid in state.pack_cards if cid not in arena_ids]
                 state.phase = DraftPhase.PICK_MADE
                 changed = True
                 logger.debug("log_scanner: pick made (BotDraft) — arena_ids=%s", arena_ids)
@@ -530,11 +561,161 @@ def _process_line(line: str, state: DraftState, app=None) -> bool:
     return changed
 
 
+def _card_dict_from_row(row) -> dict:
+    return {
+        "arena_id": row[0], "name": row[1], "colors": row[2] or "",
+        "type_line": row[3] or "", "mana_cost": row[4] or "", "cmc": row[5],
+        "oracle_text": row[6] or "", "set_code": row[7] or "", "rarity": row[8] or "",
+        "image_uri_front": row[9] or "",
+    }
+
+
+class AdvisorRecommendations(dict):
+    def __init__(self, mapping=None, lane="All Decks", lane_colors=None):
+        super().__init__(mapping or {})
+        self.lane = lane
+        self.lane_colors = list(lane_colors or [])
+
+
+def _advisor_cache_for(app):
+    global _advisor_cache
+    if _advisor_cache is None:
+        db_path = getattr(app.state, "db_path", None) or str(DB_PATH)
+        _advisor_cache = SeventeenLandsCache(db_path)
+    return _advisor_cache
+
+
+def _get_advisor(app, set_code: str, fmt: str) -> DraftAdvisorAdapter:
+    global _advisor_adapter, _advisor_key
+    key = (set_code, fmt)
+    if _advisor_adapter is None or _advisor_key != key:
+        _advisor_adapter = DraftAdvisorAdapter(
+            _advisor_cache_for(app), set_code, fmt, {}
+        )
+        _advisor_key = key
+    return _advisor_adapter
+
+
+def warm_advisor_cache(app, set_code: str, fmt: str, taken_pool=None) -> None:
+    """Fetch one set/format, plus the lane's colour pair, off the event loop."""
+    if not set_code:
+        return
+    cache = _advisor_cache_for(app)
+    cache.fetch_set_ratings(set_code, fmt)
+    scryfall_tags.load_tags(set_code)
+    lane, _ = _get_advisor(app, set_code, fmt).detect_lane(list(taken_pool or []))
+    if lane and lane != "All Decks":
+        cache.fetch_archetype_ratings(set_code, fmt, lane)
+
+
+def sync_taken_pool(app, state) -> None:
+    """Record picks made since the last sync and re-sync the advisor's pool."""
+    pending = state.taken_cards[state.picks_recorded:]
+    if not pending:
+        return
+    indexes = {card.get("arena_id"): i for i, card in enumerate(state.taken_pool)}
+    for arena_id in pending:
+        index = indexes.get(arena_id)
+        if index is not None:
+            card = state.taken_pool[index]
+            state.taken_pool[index] = {**card, "count": card.get("count", 1) + 1}
+            continue
+        row = app.state.db.execute(_CARD_SELECT, (arena_id,)).fetchone()
+        if row is None:
+            continue
+        state.taken_pool.append({**_card_dict_from_row(row), "count": 1})
+        indexes[arena_id] = len(state.taken_pool) - 1
+    state.picks_recorded = len(state.taken_cards)
+    if getattr(app.state, "draft_advisor_mode", "simple") == "mtg_draft":
+        _get_advisor(app, state.set_code, state.format).set_taken(state.taken_pool)
+
+
+def compute_advisor_recs(app, state, pack_arena_ids, pick_num, pack_num, set_code, fmt):
+    """Compute MTG Draft advisor recommendations for a pack.
+
+    Returns a dict keyed by arena_id -> recommendation dict. Returns {} when
+    advisor mode is not "mtg_draft" so existing render_pack_html behavior is
+    unchanged when advisor_recs is None/empty.
+    """
+    advisor_mode = getattr(app.state, "draft_advisor_mode", "simple")
+    arena_id_to_card = {}
+    for cid in pack_arena_ids + list(getattr(state, "taken_cards", [])):
+        row = app.state.db.execute(_CARD_SELECT, (cid,)).fetchone()
+        if row:
+            arena_id_to_card[cid] = _card_dict_from_row(row)
+    sync_taken_pool(app, state)
+    if advisor_mode != "mtg_draft":
+        return AdvisorRecommendations()
+    adapter = _get_advisor(app, set_code, fmt)
+    adapter.arena_id_to_card = arena_id_to_card
+    adapter.set_taken(state.taken_pool)
+    # Engine expects 1-based pick/pack; state stores 0-based
+    recs = adapter.evaluate_pack(list(pack_arena_ids), pick_num + 1, pack_num + 1)
+    return AdvisorRecommendations(
+        {r["arena_id"]: r for r in recs if "arena_id" in r},
+        lane=getattr(adapter, "last_lane", "All Decks"),
+        lane_colors=getattr(adapter, "last_lane_colors", []),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Server-side rendering helper
 # ---------------------------------------------------------------------------
 
-def render_pack_html(app, state: DraftState, active_fmt: str | None = None, active_ratings: dict | None = None, active_ratings_top: dict | None = None, active_set: str | None = None) -> str:
+def _pool_rows(state, ratings: dict | None) -> list[dict]:
+    rows = []
+    for card in getattr(state, "taken_pool", None) or []:
+        entry = (ratings or {}).get(card.get("arena_id")) or {}
+        wr = entry.get("ever_drawn_win_rate")
+        rows.append({
+            "arena_id": card.get("arena_id"),
+            "name": card.get("name") or "",
+            "cmc": card.get("cmc") or 0,
+            "rarity": card.get("rarity") or "",
+            "colors": "".join(normalize_colors(card)) or "C",
+            "count": card.get("count", 1),
+            "wr": None if wr is None else wr * 100,
+        })
+    rows.sort(key=lambda row: (row["cmc"], row["name"]))
+    return rows
+
+
+_BASIC_LAND_NAMES = frozenset({"Plains", "Island", "Swamp", "Mountain", "Forest"})
+
+
+def _otag_counts(state, set_code) -> tuple[list[tuple[str, int]], bool]:
+    """Per-tag totals across the taken pool, or ([], False) when tag data is absent.
+
+    A card carrying two tags adds its count to both buckets, so bucket sums can
+    exceed the number of cards taken. Never raises: this runs inside the SSE render.
+    """
+    try:
+        if not set_code:
+            return [], False
+        tags_by_name = scryfall_tags.load_tags(set_code)
+        tags_by_arena = scryfall_tags.load_arena_tags(set_code)
+        if not tags_by_name and not tags_by_arena:
+            return [], False
+        counts: dict[str, int] = {}
+        for card in getattr(state, "taken_pool", None) or []:
+            name = card.get("name") or ""
+            if name in _BASIC_LAND_NAMES:
+                continue
+            tags = scryfall_tags.tags_for_card(
+                tags_by_name, name, card.get("arena_id"), tags_by_arena
+            )
+            if not tags:
+                continue
+            count = card.get("count") or 1
+            for tag in tags:
+                counts[tag] = counts.get(tag, 0) + count
+        return sorted(counts.items(), key=lambda item: (-item[1], item[0])), True
+    except Exception as exc:
+        logger.debug("otag counts unavailable for %r: %s", set_code, exc)
+        return [], False
+
+
+def render_pack_html(app, state: DraftState, active_fmt: str | None = None, active_ratings: dict | None = None, active_ratings_top: dict | None = None, active_set: str | None = None, advisor_recs: dict | None = None, advisor_mode: bool = False, advisor_lane: str | None = None) -> str:
     """Render the draft pack grid as an HTML string using the Jinja2 template.
 
     Queries DB for card metadata + owned quantity for all arena_ids in
@@ -545,9 +726,21 @@ def render_pack_html(app, state: DraftState, active_fmt: str | None = None, acti
     active_ratings: ratings dict override; falls back to state.ratings
     active_ratings_top: top-player ratings dict override; falls back to state.ratings_top
     active_set: set code override (e.g. "TMT"); falls back to state.set_code
+    advisor_recs: advisor recommendation dict keyed by arena_id; passed to template
+    advisor_mode: rank top picks by advisor score instead of the 17lands metric
+    advisor_lane: detected lane label for the header; falls back to advisor_recs.lane
     """
+    if advisor_lane is None:
+        advisor_lane = getattr(advisor_recs, "lane", None)
     fmt = active_fmt or state.format or "PremierDraft"
     display_set = active_set or state.set_code
+    if display_set:
+        threading.Thread(
+            target=scryfall_tags.harvest_if_stale,
+            args=(display_set,),
+            daemon=True,
+        ).start()
+    otag_rows, otag_available = _otag_counts(state, display_set)
     ratings = active_ratings if active_ratings is not None else state.ratings
     arena_ids = state.pack_cards
 
@@ -597,6 +790,12 @@ def render_pack_html(app, state: DraftState, active_fmt: str | None = None, acti
             ratings_available=ratings_available,
             late_cards=set(),
             top_deltas={},
+            advisor_recs=advisor_recs,
+            advisor_mode=advisor_mode,
+            advisor_lane=advisor_lane,
+            pool_rows=_pool_rows(state, ratings),
+            otag_counts=otag_rows,
+            otag_available=otag_available,
         )
     placeholders = ",".join("?" * len(arena_ids))
     rows = db.execute(
@@ -647,13 +846,20 @@ def render_pack_html(app, state: DraftState, active_fmt: str | None = None, acti
         return not colors or bool(set(colors) & color_filter)
 
     rated = [(aid, _get_val(aid)) for aid in arena_ids if _get_val(aid) is not None]
-    if color_filter:
+    if advisor_mode and advisor_recs:
+        top_picks = sorted(
+            (aid for aid in arena_ids if aid in advisor_recs),
+            key=lambda aid: advisor_recs[aid].get("score") or 0.0,
+            reverse=True,
+        )[:3]
+    elif color_filter:
         on_color  = sorted([(a, r) for a, r in rated if     _on_color(a)], key=lambda x: x[1], reverse=higher_better)
         off_color = sorted([(a, r) for a, r in rated if not _on_color(a)], key=lambda x: x[1], reverse=higher_better)
         ranked = on_color + off_color
+        top_picks = [aid for aid, _ in ranked[:3]]
     else:
         ranked = sorted(rated, key=lambda x: x[1], reverse=higher_better)
-    top_picks = [aid for aid, _ in ranked[:3]]
+        top_picks = [aid for aid, _ in ranked[:3]]
 
     # Build display values for template overlay
     metric_values = {str(aid): _get_val(aid) for aid in arena_ids}
@@ -674,6 +880,12 @@ def render_pack_html(app, state: DraftState, active_fmt: str | None = None, acti
         ratings_available=ratings_available,
         late_cards=late_cards,
         top_deltas=top_deltas,
+        advisor_recs=advisor_recs,
+        advisor_mode=advisor_mode,
+        advisor_lane=advisor_lane,
+        pool_rows=_pool_rows(state, ratings),
+        otag_counts=otag_rows,
+        otag_available=otag_available,
     )
 
 
@@ -746,7 +958,11 @@ async def log_consumer(app, queue: asyncio.Queue, state: DraftState) -> None:
                 except Exception:
                     logger.exception("log_scanner: failed to fetch 17lands ratings")
             if changed:
-                html_string = render_pack_html(app, state, active_fmt=active_fmt, active_set=set_override)
+                advisor_mode = getattr(app.state, "draft_advisor_mode", "simple") == "mtg_draft"
+                if advisor_mode:
+                    await asyncio.to_thread(warm_advisor_cache, app, state.set_code, state.format, list(state.taken_pool))
+                advisor_recs = compute_advisor_recs(app, state, state.pack_cards, state.pick_num, state.pack_num, state.set_code, state.format)
+                html_string = render_pack_html(app, state, active_fmt=active_fmt, active_set=set_override, advisor_recs=advisor_recs, advisor_mode=advisor_mode)
                 if hasattr(app.state, "draft_event_queue"):
                     app.state.draft_event_queue.put_nowait(html_string)
         except Exception:
@@ -802,10 +1018,29 @@ async def start_draft_scanner(app, log_path: Path, state: DraftState) -> None:
         state.file_offset = 0
 
     # Initial sync read - advances file_offset to EOF so the consumer only
-    # sees newly appended lines. Do NOT push SSE here: pre-existing content
-    # from a previous session must not render as "live" draft content.
-    # Nothing shows until new log lines arrive via watcher -> consumer -> SSE.
-    _process_log_file(log_path, state, app)
+    # sees newly appended lines. Pre-existing pack cards already in the log
+    # at scanner startup are delivered to the browser via pack_update so the
+    # browser sees packs that arrived before "Start Listening" was clicked.
+    changed = _process_log_file(log_path, state, app)
+    if changed and state.pack_cards:
+        if state.pack_cards and not state.ratings and state.set_code:
+            try:
+                ratings_all = await get_ratings(state.set_code, state.format, user_group="all")
+                ratings_top = await get_ratings(state.set_code, state.format, user_group="top")
+                state.ratings = ratings_all if ratings_all is not None else ratings_top
+                state.ratings_all = ratings_all
+                state.ratings_top = ratings_top
+                state.last_fetched_format = state.format
+            except Exception:
+                logger.exception("log_scanner: failed to fetch 17lands ratings")
+        advisor_mode = getattr(app.state, "draft_advisor_mode", "simple") == "mtg_draft"
+        display_set = getattr(app.state, 'draft_set_override', None) or state.set_code
+        if advisor_mode:
+            await asyncio.to_thread(warm_advisor_cache, app, state.set_code, state.format, list(state.taken_pool))
+        advisor_recs = compute_advisor_recs(app, state, state.pack_cards, state.pick_num, state.pack_num, state.set_code, state.format)
+        app.state.draft_event_queue.put_nowait(
+            render_pack_html(app, state, state.format, state.ratings, None, display_set, advisor_recs=advisor_recs, advisor_mode=advisor_mode)
+        )
 
     # Trigger async consumer for future changes
     queue.put_nowait(str(log_path.resolve()))

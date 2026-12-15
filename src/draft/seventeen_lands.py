@@ -1,31 +1,65 @@
 """seventeen_lands.py — Async client for 17lands card ratings API.
 
-Fetches multiple rating metrics for all cards in a set/format combination.
-Results are cached by (set_code, format, user_group, time_period) — fetch once at draft start, reuse per pick.
+Ratings are read from the shared on-disk SeventeenLandsCache the mtg_draft
+advisor also uses, so one set/format is fetched once and every consumer reuses
+it. Blocking HTTP runs in a worker thread via asyncio.to_thread.
 """
 
+import asyncio
 import logging
 
-import httpx
+from src.db.schema import DB_PATH
+from src.draft.seventeenlands_cache import SeventeenLandsCache
 
 logger = logging.getLogger(__name__)
 
-BASE_URL = "https://www.17lands.com"
+# Module-level cache: (set_code_upper, format_str, user_group, time_period, color) → {mtga_id: {field: value}}
+_RATINGS_CACHE: dict[tuple[str, str, str, str, str | None], dict[int, dict[str, float | None]]] = {}
 
-# Module-level cache: (set_code_upper, format_str, user_group, time_period) → {mtga_id: {field: value}}
-_RATINGS_CACHE: dict[tuple[str, str, str, str], dict[int, dict[str, float | None]]] = {}
+_CACHE_FIELDS = {
+    "ever_drawn_win_rate": "gihwr",
+    "opening_hand_win_rate": "ohwr",
+    "drawn_improvement_win_rate": "iwd",
+    "win_rate": "gwr",
+    "avg_pick": "ata",
+    "avg_seen": "alsa",
+}
 
-# Fields returned by the 17lands API
-_API_FIELDS = (
+# The shared cache stores win rates as percentages; this client returns fractions.
+_PERCENT_FIELDS = {
     "ever_drawn_win_rate",
     "opening_hand_win_rate",
     "drawn_improvement_win_rate",
     "win_rate",
-    "avg_pick",
-    "avg_seen",
-)
+}
 
-_EMPTY_API_ENTRY: dict[str, float | None] = {field: None for field in _API_FIELDS}
+_shared_cache: SeventeenLandsCache | None = None
+
+
+def _get_shared_cache() -> SeventeenLandsCache:
+    global _shared_cache
+    if _shared_cache is None:
+        _shared_cache = SeventeenLandsCache(DB_PATH)
+    return _shared_cache
+
+
+def _to_ratings(cards) -> dict[int, dict[str, float | None]]:
+    ratings: dict[int, dict[str, float | None]] = {}
+    for card in cards:
+        mtga_id = card.get("arena_id")
+        if mtga_id is None:
+            continue
+        entry: dict[str, float | None] = {}
+        for field, cache_field in _CACHE_FIELDS.items():
+            value = card.get(cache_field)
+            if not value:
+                entry[field] = None
+            elif field in _PERCENT_FIELDS:
+                entry[field] = value / 100.0
+            else:
+                entry[field] = value
+        ratings[int(mtga_id)] = entry
+    return ratings
 
 
 async def fetch_ratings(
@@ -37,84 +71,28 @@ async def fetch_ratings(
 ) -> dict[int, dict[str, float | None]]:
     """Return {mtga_id: {field: value | None}} for the given set + format.
 
-    Uses module-level cache — subsequent calls for same params return immediately.
-    Fields are percentages (0-100) for win rates, raw values for averages.
+    Reads the shared 17Lands disk cache and fetches only on a cold miss.
+    Fields are fractions (0-1) for win rates, raw values for averages.
     """
-    cache_key = (set_code.upper(), format_str, user_group, time_period)
+    cache_key = (set_code.upper(), format_str, user_group, time_period, color)
     if cache_key in _RATINGS_CACHE:
         logger.debug("17lands cache hit: %s %s [%s] [%s]", set_code, format_str, user_group, time_period)
         return _RATINGS_CACHE[cache_key]
 
-    url = f"{BASE_URL}/api/card_data"
-    params = {
-        "expansion": set_code.upper(),
-        "event_type": format_str,
-        "time_period": time_period,
-    }
-    if user_group == "top":
-        params["user_group"] = "top"
-    if color:
-        params["color"] = color
-
     logger.debug("17lands fetch: %s %s [%s] [%s]", set_code, format_str, user_group, time_period)
-
-    try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(url, params=params)
-            resp.raise_for_status()
-        raw = resp.json()
-        logger.debug("17lands raw response type: %s", type(raw).__name__)
-        if isinstance(raw, list):
-            logger.debug("17lands raw response length: %d", len(raw))
-            if raw:
-                logger.debug("17lands sample entry: %r", raw[0])
-        elif isinstance(raw, dict):
-            logger.debug("17lands raw response keys: %s", list(raw.keys())[:10])
-        cards = raw
-        if isinstance(cards, dict):
-            for key in ("card_data", "data", "cards"):
-                if isinstance(cards.get(key), list):
-                    cards = cards[key]
-                    break
-            else:
-                # Dict keyed by set code or card name where values are card dicts.
-                if all(isinstance(v, dict) for v in cards.values()):
-                    cards = list(cards.values())
-                else:
-                    cards = []
-        if not isinstance(cards, list):
-            logger.warning("17lands response is not a list of cards: %s", type(cards).__name__)
-            cards = []
-    except httpx.HTTPStatusError as e:
-        logger.warning("17lands HTTP error %s for %s/%s", e.response.status_code, set_code, format_str)
-        _RATINGS_CACHE[cache_key] = {}
-        return {}
-    except Exception:
-        logger.exception("17lands fetch failed for %s/%s", set_code, format_str)
-        _RATINGS_CACHE[cache_key] = {}
-        return {}
-
-    ratings: dict[int, dict[str, float | None]] = {}
-    for card in cards:
-        if not isinstance(card, dict):
-            logger.debug("17lands: skipping non-dict card item: %r", card)
-            continue
-        mtga_id = card.get("mtga_id")
-        if not mtga_id:
-            continue
-        entry: dict[str, float | None] = {}
-        for field in _API_FIELDS:
-            entry[field] = card.get(field)
-        ratings[int(mtga_id)] = entry
-
-    logger.debug(
-        "17lands: %d cards with ratings for %s/%s [%s] [%s]",
-        sum(1 for e in ratings.values() if any(v is not None for v in e.values())),
-        set_code,
-        format_str,
-        user_group,
-        time_period,
+    cards = await asyncio.to_thread(
+        lambda: _get_shared_cache().fetch_set_ratings(
+            set_code,
+            format_str,
+            user_group=user_group,
+            time_period=time_period,
+            color=color,
+        )
     )
+    ratings = _to_ratings(cards)
+    if not ratings:
+        logger.warning("17lands: no ratings for %s/%s [%s]", set_code, format_str, user_group)
+        return {}
     _RATINGS_CACHE[cache_key] = ratings
     return ratings
 
@@ -130,8 +108,5 @@ async def get_ratings(
     time_period: str = "ALL_TIME",
     color: str | None = None,
 ) -> dict[int, dict[str, float | None]]:
-    """Fetch ratings from the 17lands API.
-
-    No local fallback — API is the sole source of truth.
-    """
+    """Return 17lands ratings for a set/format from the shared disk cache."""
     return await fetch_ratings(set_code, format_str, user_group, time_period, color)

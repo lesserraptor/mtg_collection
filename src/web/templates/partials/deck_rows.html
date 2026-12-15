@@ -1,0 +1,49 @@
+<div id="deck-rows" class="deck-type-grid">
+{% for group in groups %}
+  <div class="deck-type-group">
+    <div class="deck-type-header">{{ group.label }} ({{ group.count }})</div>
+    <ul class="deck-rows">
+      {% for card in group.rows %}
+      <li class="deck-row"
+          {% if card.get('arena_id') %}
+          hx-get="/cards/{{ card.get('arena_id') }}/detail"
+          hx-target="#detail-panel-body"
+          hx-swap="innerHTML"
+          onmouseover="var img=document.getElementById('deck-preview-img'); if(img) img.src='/images/{{ card.get('arena_id') }}';"
+          style="cursor:pointer"
+          {% endif %}>
+        <span class="deck-row-qty" onclick="event.stopPropagation()">
+          <button type="button"
+                  class="qty-btn deck-row-dec"
+                  hx-post="/deck-builder/move"
+                  hx-target="#deck-panel"
+                  hx-swap="outerHTML"
+                  hx-disabled-elt="this"
+                  hx-vals='{{ {"variant": active.id, "card": card.get('name', ''), "direction": group.dec_direction, "event_type": event_type} | tojson }}'
+                  title="Remove one">−</button>
+          <span class="deck-row-count">{{ card.get('count', 1) }}</span>
+          <button type="button"
+                  class="qty-btn deck-row-inc"
+                  hx-post="/deck-builder/move"
+                  hx-target="#deck-panel"
+                  hx-swap="outerHTML"
+                  hx-disabled-elt="this"
+                  hx-vals='{{ {"variant": active.id, "card": card.get('name', ''), "direction": group.inc_direction, "event_type": event_type} | tojson }}'
+                  {% if not card.can_inc %}disabled{% endif %}
+                  title="Add one">+</button>
+        </span>
+        <span class="deck-row-name">{{ card.get('name', '') }}</span>
+        <span class="deck-row-gihwr">{{ '%.1f'|format(card.get('gihwr')) if card.get('gihwr') is not none else '–' }}</span>
+        {% if card.get('mana_cost') %}<span class="deck-row-mana">{{ mana_symbols_html(card.get('mana_cost'), small=True) }}</span>{% endif %}
+      </li>
+      {% else %}
+      <li class="deck-row deck-row-empty">No cards</li>
+      {% endfor %}
+    </ul>
+  </div>
+{% else %}
+  <ul class="deck-rows">
+    <li class="deck-row deck-row-empty">No cards</li>
+  </ul>
+{% endfor %}
+</div>

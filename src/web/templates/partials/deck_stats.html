@@ -1,0 +1,100 @@
+<div id="deck-stats" class="deck-stats">
+  <div class="deck-stats-grid">
+    <div class="deck-stat"><span class="deck-stat-label">Cards</span><span class="deck-stat-value">{{ stats.total }}</span></div>
+    <div class="deck-stat"><span class="deck-stat-label">Creatures</span><span class="deck-stat-value">{{ stats.creatures }}</span></div>
+    <div class="deck-stat"><span class="deck-stat-label">Spells</span><span class="deck-stat-value">{{ stats.spells }}</span></div>
+    <div class="deck-stat"><span class="deck-stat-label">Lands</span><span class="deck-stat-value">{{ stats.lands }}</span></div>
+    <div class="deck-stat"><span class="deck-stat-label">Average CMC</span><span class="deck-stat-value">{{ '%.2f'|format(stats.avg_cmc) if stats.avg_cmc is not none else '–' }}</span></div>
+  </div>
+
+  <div class="deck-stats-section">
+    <div class="deck-stats-heading">Pips</div>
+    <div class="deck-pips">
+      {% for color in "WUBRG" %}
+      <span class="deck-pip deck-pip-{{ color }}">{{ color }} {{ stats.pips[color] }}</span>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="deck-stats-section">
+    <div class="deck-stats-heading">Curve</div>
+    <div class="curve-filter" role="group" aria-label="Filter mana curve">
+      <button type="button" class="curve-filter-btn active" data-curve-filter="all" aria-pressed="true">All spells</button>
+      <button type="button" class="curve-filter-btn" data-curve-filter="creatures" aria-pressed="false">Creatures</button>
+      <button type="button" class="curve-filter-btn" data-curve-filter="non-creatures" aria-pressed="false">Non-creatures</button>
+    </div>
+    <ul class="deck-curve">
+      {% for bucket in range(1, 7) %}
+      <li class="deck-curve-bucket">
+        <span class="deck-curve-label">{{ bucket }}{% if bucket == 6 %}+{% endif %}</span>
+        {% if curve_split %}
+        <span class="deck-curve-stack" title="{{ curve_split.creatures[bucket] }} creatures · {{ curve_split.non_creatures[bucket] }} non-creatures">
+          <span class="deck-curve-seg deck-curve-seg-spell" style="height: {{ curve_split.non_creatures[bucket] * 6 }}px;"></span>
+          <span class="deck-curve-seg deck-curve-seg-creature" style="height: {{ curve_split.creatures[bucket] * 6 }}px;"></span>
+        </span>
+        <span class="deck-curve-count deck-count-all">{{ stats.curve[bucket] }}</span>
+        <span class="deck-curve-count deck-count-creatures">{{ curve_split.creatures[bucket] }}</span>
+        <span class="deck-curve-count deck-count-non-creatures">{{ curve_split.non_creatures[bucket] }}</span>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    <div class="deck-curve-legend">
+      <span class="deck-curve-legend-item"><span class="deck-curve-swatch deck-curve-swatch-creature"></span>Creatures</span>
+      <span class="deck-curve-legend-item"><span class="deck-curve-swatch deck-curve-swatch-spell"></span>Non-creatures</span>
+    </div>
+  </div>
+
+  <div class="deck-stats-section">
+    <div class="deck-stats-heading">Mana sources</div>
+    <div class="deck-pips">
+      <span class="deck-pip deck-pip-W">White <span class="deck-chip-count">{{ mana_sources['W'] }}</span></span>
+      <span class="deck-pip deck-pip-U">Blue <span class="deck-chip-count">{{ mana_sources['U'] }}</span></span>
+      <span class="deck-pip deck-pip-B">Black <span class="deck-chip-count">{{ mana_sources['B'] }}</span></span>
+      <span class="deck-pip deck-pip-R">Red <span class="deck-chip-count">{{ mana_sources['R'] }}</span></span>
+      <span class="deck-pip deck-pip-G">Green <span class="deck-chip-count">{{ mana_sources['G'] }}</span></span>
+      {% if mana_sources['C'] %}
+      <span class="deck-pip">Colorless <span class="deck-chip-count">{{ mana_sources['C'] }}</span></span>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="deck-stats-section">
+    <div class="deck-stats-heading">Creature types</div>
+    <div class="deck-pips">
+      {% if creature_types %}
+      {% for subtype, count in creature_types %}
+      <span class="deck-pip">{{ subtype }} <span class="deck-chip-count">{{ count }}</span></span>
+      {% endfor %}
+      {% else %}
+      <span class="deck-chip-empty">no creatures yet</span>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="deck-stats-section">
+    <div class="deck-stats-heading">Tagged cards</div>
+    <div class="deck-pips">
+      {% if not otag_available %}
+      <span class="deck-chip-empty">{% if set_code %}no tag data for {{ set_code }}{% else %}no tag data yet{% endif %}</span>
+      {% elif otag_counts %}
+      {% for tag, count in otag_counts %}
+      <span class="deck-pip">{{ tag }} <span class="deck-chip-count">{{ count }}</span></span>
+      {% endfor %}
+      {% else %}
+      <span class="deck-chip-empty">no tagged cards yet</span>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if stats.total < 40 %}
+  <p class="deck-size-hint">add {{ 40 - stats.total }} cards</p>
+  {% elif stats.total > 40 %}
+  <p class="deck-size-hint">{{ stats.total - 40 }} over the 40 minimum</p>
+  {% endif %}
+
+  <div class="deck-stats-section deck-stats-scoreline">
+    <span class="deck-score">Score {{ '%.2f'|format(active.score) if active.score is not none else '–' }}</span>
+    {% include "partials/deck_record.html" %}
+  </div>
+</div>

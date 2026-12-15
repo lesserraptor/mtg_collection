@@ -1,0 +1,51 @@
+<div id="lands-editor" class="lands-editor">
+  <div id="land-budget" class="lands-budget" data-budget="{{ land_budget }}">
+    <span class="lands-budget-label">Land budget</span>
+    <span class="lands-budget-value">{{ land_budget }} basics (40-card target)</span>
+  </div>
+  <div class="lands-steppers">
+    {% for color in "WUBRG" %}
+    <div class="lands-stepper land-color-{{ color }}">
+      <span class="lands-color">{{ color }}</span>
+      <button type="button"
+              class="land-step"
+              hx-post="/deck-builder/lands"
+              hx-target="#deck-panel"
+              hx-swap="outerHTML"
+              hx-disabled-elt="this"
+              hx-vals='{{ {"variant": active.id, "action": "delta", "color": color, "by": -1, "event_type": event_type} | tojson }}'>&minus;</button>
+      <input type="number"
+             class="land-count"
+             name="count"
+             min="0"
+             step="1"
+             value="{{ basic_counts[color] }}"
+             aria-label="{{ color }} basic lands"
+             hx-post="/deck-builder/lands"
+             hx-include="this"
+             hx-target="#deck-panel"
+             hx-swap="outerHTML"
+             hx-trigger="change"
+             hx-vals='{{ {"variant": active.id, "action": "set", "color": color, "event_type": event_type} | tojson }}'>
+      <button type="button"
+              class="land-step"
+              hx-post="/deck-builder/lands"
+              hx-target="#deck-panel"
+              hx-swap="outerHTML"
+              hx-disabled-elt="this"
+              hx-vals='{{ {"variant": active.id, "action": "delta", "color": color, "by": 1, "event_type": event_type} | tojson }}'>+</button>
+    </div>
+    {% endfor %}
+  </div>
+  {% if auto_lands_available %}
+  <button type="button"
+          class="lands-auto-btn"
+          hx-post="/deck-builder/lands"
+          hx-target="#deck-panel"
+          hx-swap="outerHTML"
+          hx-disabled-elt="this"
+          hx-vals='{{ {"variant": active.id, "action": "auto", "event_type": event_type} | tojson }}'>Auto-Lands</button>
+  {% else %}
+  <p class="lands-auto-unavailable">Auto-Lands unavailable</p>
+  {% endif %}
+</div>

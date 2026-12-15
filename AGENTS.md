@@ -23,17 +23,23 @@ FastAPI web app (`src/web/app.py`) with SQLite backend (`data/mtga_collection.db
 | Path | Purpose |
 |---|---|
 | `src/web/app.py` | FastAPI entrypoint, mounts all route routers |
-| `src/web/routes/` | Page routes: cards, decks, analysis, settings, draft, sets, changes, images |
+| `src/web/routes/` | Page routes: cards, decks, analysis, settings, draft, sets, changes, images, deck builder |
 | `src/db/schema.py` | SQLite schema (tables: cards, collection, decks, deck_lines, meta, errata, deck_versions, collection_snapshots) |
 | `src/db/ingest_cli.py` | Full data pipeline CLI (CardDB → Scryfall → Collection → Errata) |
 | `src/db/ingest.py` | Scryfall bulk download + enrichment |
 | `src/db/mtga_card_db.py` | Native MTGA CardDatabase (.mtga SQLite) parser |
-| `src/db/draft_metrics_ingest.py` | Local 17Lands ingest CLI (raw CSV → draft_card_metrics) |
-| `src/db/draft_metrics.py` | Draft metrics read layer (rates at read time, badges) |
 | `src/collection.py` | Collection JSON parsing |
 | `src/draft/` | Draft log scanner + 17Lands integration |
+| `src/draft/seventeenlands_cache.py` | Shared on-disk 17Lands cache (SQLite `draft_advisor_cache` table) + `MtgDraftMetrics` adapter |
+| `src/draft/seventeen_lands.py` | Async 17Lands ratings client — reads the shared cache, HTTP only on a cache miss |
+| `src/web/routes/deck_builder.py` | Deck-builder panel routes: suggest, view/tab, per-row moves, auto-lands, save (writes a Saved deck), export |
+| `src/draft/deck_edit_state.py` | In-memory edit state for the deck-builder panel |
+| `src/draft/deck_builder_adapter.py` | Bridge from the app to the vendored `mtg_draft` deck engine |
+| `src/web/templates/partials/deck_*.html` | Deck-builder partials: `deck_list`, `deck_panel` (main column + sticky 340px preview pane), `deck_record`, `deck_rows` (− n + quantity controls, mana pips), `deck_stats` |
+| `scripts/deck_builder_smoke.py` | Headless deck-builder smoke check (temp DB, TestClient, no network) |
 | `src/watcher.py` | File watcher for live collection updates |
 | `src/config.py` | `PROJECT_ROOT` and `DATA_DIR` (`data/`) |
+| `data/scryfall_otags/` | Cached Scryfall oracle tags (`fra_otags.json`, `trk_otags.json`) used by the advisor |
 
 ### Data flow
 
@@ -41,7 +47,8 @@ FastAPI web app (`src/web/app.py`) with SQLite backend (`data/mtga_collection.db
 2. **Scryfall enrichment** — downloads ~2GB bulk JSON, enriches with images/metadata
 3. **Collection upsert** — reads collection JSON (auto-detected from Proton path)
 4. **Errata** — applies manual corrections from `src/db/errata.py`
-5. **Local 17Lands metrics** — raw CSV aggregation into `draft_card_metrics` (all + top rank groups); draft app reads local first, 17Lands API as fallback; user-group toggle + LATE/TOP+ badges
+5. **17Lands ratings** — `src/draft/seventeen_lands.py` reads the shared on-disk cache (`src/draft/seventeenlands_cache.py`, SQLite table `draft_advisor_cache`) and calls the 17Lands HTTP API only on a miss; rates are computed at read time; user-group toggle + LATE/TOP+ badges
+6. **Deck builder** — `src/web/routes/deck_builder.py` drives `src/draft/deck_edit_state.py` (current edit state) through `src/draft/deck_builder_adapter.py` (the only bridge from the app into the vendored `mtg_draft` deck engine); each row's `−`/`+` moves one copy between mainboard and sideboard without changing the per-name total; Save writes a Saved deck (`is_saved=1`, `is_potential=0`) with its sideboard in one transaction; `scripts/deck_builder_smoke.py` exercises the panel headlessly
 
 ## Commands
 
@@ -52,14 +59,16 @@ FastAPI web app (`src/web/app.py`) with SQLite backend (`data/mtga_collection.db
 | Ingest without MTGA installed | `python src/db/ingest_cli.py --skip-mtga-card-db` |
 | Use cached Scryfall data | `python src/db/ingest_cli.py --skip-download` |
 | Skip collection load | `python src/db/ingest_cli.py --skip-collection` |
-| Local 17Lands ingest | `python -m src.db.draft_metrics_ingest [--set FRA] [--format PremierDraft] [--skip-draft-data] [--skip-game-data] [--rebuild]` — aggregates raw 17Lands bulk CSVs (data/game_data_public.*.csv, data/draft_data_public.*.csv) into draft_card_metrics; rates computed at read time |
+| Run tests | `.venv/bin/python -m pytest tests/ -q` |
+| Deck-builder smoke check | `python scripts/deck_builder_smoke.py [--keep] [--verbose]` |
 | Bundle for transfer | `./pack.sh` |
 
 ## Important notes
 
 - **`data/` is gitignored** — contains the SQLite DB and Scryfall cache. Never commit anything from `data/`.
 - **Python 3.13+** — code uses modern syntax (`Path | None`, walrus operator, etc.)
-- **No test suite** — the repo has no tests or linting config
+- **Tests exist** — `tests/` holds the pytest suite (314 passing, 4 skipped). Run `.venv/bin/python -m pytest tests/ -q`. There is still no lint or type-check configuration.
+- **`mtg_draft/**` is vendored upstream** (sibling repo at `../mtg_draft/`) — never edit it. Reach the engine only through `src/draft/deck_builder_adapter.py` (deck builder) or `src/draft/advisor_adapter.py` (live draft advisor).
 - **Draft scanner** is NOT started automatically — use the "Start Listening" button on `/draft` in the web UI
 - The DB uses WAL mode with mmap for performance; connection is shared across routes with `check_same_thread=False`
 

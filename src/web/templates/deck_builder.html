@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Deck Builder{% endblock %}
+{% block sidebar %}{% include "partials/draft_sidebar.html" %}{% endblock %}
+{% block content %}
+<h1>Deck Builder</h1>
+{% if not pool and not has_session %}
+<p>No drafted pool yet. Complete a draft first.</p>
+{% else %}
+<div class="deck-builder">
+  <section id="deck-panel" class="deck-panel"
+           hx-post="/deck-builder/suggest"
+           hx-trigger="load"
+           hx-vals='{{ {"event_type": event_type} | tojson }}'
+           hx-target="#deck-panel"
+           hx-swap="outerHTML">
+    <p class="deck-panel-loading">Loading suggested decks&hellip;</p>
+  </section>
+</div>
+{% endif %}
+{% endblock %}
+{% block page_scripts %}
+<script>
+  (function () {
+    var main = document.querySelector('.main');
+    var savedScroll = 0;
+    var curveFilter = 'all';
+    function applyCurveFilter() {
+      var stats = document.getElementById('deck-stats');
+      if (!stats) return;
+      stats.setAttribute('data-curve-filter', curveFilter);
+      var buttons = stats.querySelectorAll('.curve-filter-btn');
+      for (var i = 0; i < buttons.length; i++) {
+        var isActive = buttons[i].getAttribute('data-curve-filter') === curveFilter;
+        buttons[i].classList.toggle('active', isActive);
+        buttons[i].setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      }
+    }
+    document.body.addEventListener('click', function (e) {
+      var t = e.target;
+      if (!t || typeof t.closest !== 'function') return;
+      var btn = t.closest('.curve-filter-btn');
+      if (!btn) return;
+      curveFilter = btn.getAttribute('data-curve-filter');
+      applyCurveFilter();
+    });
+    document.body.addEventListener('htmx:beforeSwap', function (e) {
+      if (e.detail.target && e.detail.target.id === 'deck-panel') {
+        savedScroll = main ? main.scrollTop : 0;
+      }
+    });
+    document.body.addEventListener('htmx:afterSwap', function (e) {
+      if (e.detail.target && e.detail.target.id === 'deck-panel') {
+        if (main) main.scrollTop = savedScroll;
+        applyCurveFilter();
+      }
+    });
+  })();
+</script>
+{% endblock %}
